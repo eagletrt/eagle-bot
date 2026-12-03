@@ -1,0 +1,12 @@
+# Keep secrets, local state and dev tooling out of the image
+.git
+.github
+.vscode
+.idea
+*.code-workspace
+.DS_Store
+*.env
+data/
+myenv/
+venv/
+__pycache__/

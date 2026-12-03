@@ -33,9 +33,9 @@ InLabIntegration = true # Enable or disable InLab integration (inlab and ore)
 DatabaseIntegration = false # Enable or disable Database integration (tags, mentions, inlab, quiz logging, whitelist)
 ODGCommand = false # Enable or disable the /odg command
 ShopCommand = false # Enable or disable the /shop command
-IDCommand = false # Enable or disable the /info command
+IDCommand = false # Enable or disable the /id command
 MentionHandler = false # Enable or disable the mention handler (/tags command && mention responses)
-Whitelist = true # Enable or disable the whitelist feature (!!WARN: requires DatabaseIntegration and MentionHandler, if disabled all users are allowed)
+Whitelist = true # Enable or disable the whitelist feature (!!WARN: requires DatabaseIntegration, the bot refuses to start without it; if disabled all users are allowed)
 QRcodeGenerator = false # Enable or disable the QR code generator feature
 FSQuiz = false # Enable or disable the quiz feature
 FSQuizScheduledSends = false # Enable or disable scheduled quiz sends
@@ -46,6 +46,7 @@ Logger = true # Enable or disable the **error handler** feature, the console log
 [Paths]
 LogFilePath = './data/logFile.log' # Path to the log file
 
+# One [ScheduledQuestions.<Division>] table per group; Threads, Scheduling and area are parallel lists
 [ScheduledQuestions.Engineering]
 GroupID = '-GroupID' # Telegram group ID for the Engineering area
 Threads = ['1', '2'] # List of scheduled question thread IDs for the Engineering area
