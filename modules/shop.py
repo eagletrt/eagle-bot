@@ -1,35 +1,10 @@
-import os
-import tomllib
-import logging
 import random
 from datetime import datetime
-import psycopg2
-from psycopg2.pool import SimpleConnectionPool
-from contextlib import contextmanager
+from html import escape
+from modules.postgres import get_connection as _get_connection
 
-with open(os.getenv("CONFIG_PATH"), "rb") as f:
-    try:
-        config = tomllib.load(f)
-    except tomllib.TOMLDecodeError as e:
-        logging.error(f"modules/shop - Error parsing config: {e}")
-        exit(1)
-
-db_pool = SimpleConnectionPool(
-    1, 20,
-    user=config['Database']['DB_USER'],
-    password=os.getenv("DB_PASSWORD"),
-    host=config['Database']['DB_HOST'],
-    port=config['Database']['DB_PORT'],
-    database=config['Database']['DB_NAME']
-)
-
-@contextmanager
 def get_connection():
-    conn = db_pool.getconn()
-    try:
-        yield conn
-    finally:
-        db_pool.putconn(conn)
+    return _get_connection("DB_NAME")
 
 def create_tables():
     with get_connection() as conn:
@@ -53,7 +28,6 @@ def create_tables():
             ''')
         conn.commit()
 
-create_tables()
 
 def get_or_create_shop(chat_id, thread_id):
     with get_connection() as conn:
@@ -108,6 +82,6 @@ def format_shop(shop_id):
     items = []
     for (text,) in rows:
         emoji = random.choice(emojis)
-        items.append(f"{emoji} {text}")
+        items.append(f"{emoji} {escape(text)}")
         
     return "\n\n".join(items)

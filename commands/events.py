@@ -1,40 +1,19 @@
 import logging
+from html import escape
+from modules.auth import command
 from modules.quiz import get_all_events
-from telegram import Update
-from telegram.ext import ContextTypes
 
-async def events(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+@command("Quiz")
+async def events(update, context, username) -> None:
     """Lists all available events in the database."""
 
-    # Check if the command is used in a message context
-    if update.edited_message or update.message_reaction:
-        return
-    
-    # Ensure the user has a Telegram username
-    username = update.effective_user.username
-    if not username:
-        logging.warning("commands/events - User without username attempted to use /events command")
-        await update.message.reply_html("You need a Telegram username to use this command.")
-        return
-    
-    # Whitelist check
-    if context.bot_data['config']['Features']['Whitelist'] and not context.bot_data['whitelist'].is_user_whitelisted(username, context.bot_data['config']['Whitelist']['Quiz']):
-        logging.warning(f"commands/events - Unauthorized /events attempt by @{username}")
-        return
-    
-    # Fetch all events and format them into a list for the reply
     event_list = get_all_events()
     if not event_list:
         logging.error(f"commands/events - No events found for user @{username}")
         await update.message.reply_html("No events found in the database.")
         return
 
-    event_texts = []
-    for e in event_list:
-        event_texts.append(f"<code>/event {e['event_id']}</code> - {e['short_name']}")
-    
+    event_texts = [f"<code>/event {e['event_id']}</code> - {escape(str(e['short_name']))}" for e in event_list]
+
     logging.info(f"commands/events - User @{username} requested correctly the list of available events")
-    await update.message.reply_html(
-        f"<b>Available Events:</b>\n" + "\n".join(event_texts)
-    )
-    return
+    await update.message.reply_html("<b>Available Events:</b>\n" + "\n".join(event_texts))

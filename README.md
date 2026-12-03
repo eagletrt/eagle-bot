@@ -25,7 +25,7 @@
 ## Main Features
 
 - **Agenda Management (ODG)**: Add, remove, view, and reset a shared task list for each chat or thread.
-- **Database Integration**: Retrieve information about members, areas, workgroups, and projects via PostgreSQL (using psycopg2 for the team database and Pony ORM for the ODG database).
+- **Database Integration**: Retrieve information about members, areas, workgroups, and projects via PostgreSQL (psycopg2).
 - **Interaction with InLab**: Monitor who is present in the lab and view the monthly hours of each member.
 - **Mention Notifications**: By mentioning a tag (e.g., `@sw`), the bot responds with the list of associated members, facilitating communication.
 - **Quiz Management**: Create and manage interactive quizzes for team training and engagement.
@@ -41,7 +41,9 @@ The bot is built on a modular architecture that separates responsibilities into 
 3.  **Modules (`/modules`)**: Contains clients and wrappers for interacting with external services and the database.
     - `database.py`: Client for the team database (PostgreSQL).
     - `inlab.py`: Client for the InLab API.
-    - `odg.py`: Manager for the ODG database (PostgreSQL with Pony ORM).
+    - `odg.py`: Manager for the ODG database.
+    - `postgres.py`: Shared, lazily created PostgreSQL connection pools (one per configured database).
+    - `auth.py`: `@command` decorator shared by every handler (username check + whitelist).
     - `quiz.py`: Logic for quiz management.
     - `scheduler.py`: For running scheduled tasks.
     - `shlink.py`: Client for the Shlink API (QR code generation).
@@ -74,7 +76,7 @@ The bot is built on a modular architecture that separates responsibilities into 
 
 ## Prerequisites
 
-- Python 3.9+
+- Python 3.11+
 - Docker and Docker Compose (for running in a container)
 - Access to team databases and APIs (e.g., PostgreSQL, Shlink, InLab)
 
@@ -166,21 +168,23 @@ This file is divided into sections:
 | Command     | Description                                             | Example                                                                                |
 | ----------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------|
 | `/start`    | Shows a welcome message.                                | `/start`                                                                               |
-| `/odg`      | Manages the Agenda (ODG).                               | `/odg`, `/odg <task>`, `/odg remove <id>`, `/odg reset`                                |
+| `/odg`      | Manages the Agenda (ODG).                               | `/odg`, `/odg <task>`, `/odg remove <id or text>`, `/odg reset`                        |
 | `/odgdocs`  | Shows the Agenda (ODG) in a format suitable for documentation. | `/odgdocs`                                                                      |
-| `/shop`     | Manage shop items (view/add/remove/reset).              | `/shop`, `/shop <item>`, `/shop add <item>`, `/shop remove <id>`, `/shop reset`        |
+| `/shop`     | Manage shop items (view/add/remove/reset).              | `/shop`, `/shop <item>`, `/shop remove <id>`, `/shop reset`                            |
 | `/tags`     | Shows available tags (areas, projects, etc.).           | `/tags`                                                                                |
 | `/inlab`    | Shows who is currently in the lab.                      | `/inlab`                                                                               |
 | `/ore`      | Shows the invoking user's hours. Supports week/month/year/season/total. | `/ore`, `/ore week`, `/ore month`, `/ore year`, `/ore season`, `/ore total`            |
+| `/entra`    | Replies with a GIF telling you whether you are in the lab. | `/entra`                                                                               |
 | `/quiz`     | Starts or manages a quiz.                               | `/quiz <id>`                                                                           |
 | `/quizzes`  | Lists all available quizzes.                            | `/quizzes`                                                                             |
-| `/question` | Sends a random question from a specific area.           | `/question <area>`                                                                     |
-| `/answer`   | Allows answering an open-ended question.                | `/answer <text>`                                                                       |
+| `/question` | Sends a random question, optionally by ID or area.      | `/question`, `/question <question_id>-<quiz_id>`, `/question <area>`                   |
+| `/answer`   | Shows the correct answers of a question.                | `/answer <question_id>-<quiz_id>`                                                      |
 | `/qr`       | Generates a QR code from the provided text.             | `/qr https://example.com`                                                              |
 | `/events`   | Shows upcoming events.                                  | `/events`                                                                              |
 | `/id`       | Shows the current chat ID and your user ID.             | `/id`                                                                                  |
 | `/no`       | Shows a random excuse from the naas API.                | `/no`                                                                                  |
 | `/eduardo`  | Sends an animation of Eduardo.                          | `/eduardo`                                                                             |
+| `/tt`       | Summons TermoTomas.                                     | `/tt`                                                                                  |
 | `/restart`  | Restarts the bot (requires admin privileges).           | `/restart`                                                                             |
 
 ### Mentions
@@ -205,4 +209,4 @@ The logging system is configurable via the `config.ini` file:
 ### Database
 
 - The bot uses a **PostgreSQL** database for persisting data related to the agenda, shop, and quizzes.
-- Interaction with the database is handled via **Pony ORM**, which abstracts SQL queries and simplifies entity management.
+- Queries are plain SQL through **psycopg2**; `modules/postgres.py` keeps one connection pool per database, created on first use, so disabled features never connect.

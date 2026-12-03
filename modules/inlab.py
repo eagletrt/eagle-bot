@@ -1,304 +1,99 @@
-import os
 import logging
-import psycopg2
-from psycopg2.pool import SimpleConnectionPool
-from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from modules.postgres import get_connection
+
+WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+# Season label by the year it starts (seasons run September to August).
+SEASONS = {
+    2022: 'Fenice EVO | 2022-2023',
+    2023: 'Hydra | 2023-2024',
+    2024: 'Kraken | 2024-2025',
+    2025: 'Kraken | 2025-2026',
+    2026: 'Kraken EVO | 2026-2027',
+}
 
 class InLabClient:
-    """ Client for interacting with the inlab database. """
+    """ Client for the lab attendance (presenzalab) database. """
 
-    def __init__(self, application):
-        """ Initialize PostgreSQL client with connection pool. """
+    def _sessions(self, email: str, since: date | None = None) -> list[tuple[datetime, float]]:
+        """ Return (entry time, hours) for the user's valid lab sessions since `since`; open sessions count until now. """
 
-        self.dbconf = application.bot_data['config']['Database']
+        query = 'SELECT "entrata", "uscita" FROM "presenzalab" WHERE "email" = %s AND "isvalid" = TRUE'
+        params = [email]
+        if since is not None:
+            query += ' AND "entrata" >= %s'
+            params.append(since)
 
-        self.pool = SimpleConnectionPool(
-            1, 20,
-            host=self.dbconf['DB_HOST'],
-            port=self.dbconf['DB_PORT'],
-            database=self.dbconf['DB_API'],
-            user=self.dbconf['DB_USER'],
-            password=os.getenv("DB_PASSWORD")
-        )
+        with get_connection("DB_API") as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(query, params)
+                rows = cursor.fetchall()
 
-        logging.info("modules/inlab - Database client initialized")
-
-    @contextmanager
-    def get_connection(self):
-        """ Context manager to get and return connections from the pool. """
-        conn = self.pool.getconn()
-        try:
-            yield conn
-        finally:
-            self.pool.putconn(conn)
+        now = datetime.now()
+        logging.info(f"modules/inlab - Retrieved {len(rows)} lab sessions for user {email} since {since}")
+        return [(entrata, ((uscita or now) - entrata).total_seconds() / 3600) for entrata, uscita in rows]
 
     def oreLab(self, email: str) -> float:
-        """ Call the ore lab endpoint for a given email. """
+        """ Total hours this month. """
 
-        with self.get_connection() as conn:
-            try:
-                with conn.cursor() as cursor:
+        return sum(hours for _, hours in self._sessions(email, date.today().replace(day=1)))
 
-                    now = datetime.now()
-                    month_start = f"{now.year}-{now.month:02d}-01"
+    def oreLabWeek(self, email: str) -> dict[str, float]:
+        """ Hours per weekday (Monday..Sunday) this week. """
 
-                    query = """
-                        SELECT "entrata", "uscita" FROM "presenzalab"
-                        WHERE "email" = %s AND "entrata" >= %s AND "isvalid" = TRUE
-                        ORDER BY "entrata" DESC
-                    """
+        today = date.today()
+        per_day = dict.fromkeys(WEEKDAYS, 0.0)
+        for entrata, hours in self._sessions(email, today - timedelta(days=today.weekday())):
+            per_day[WEEKDAYS[entrata.weekday()]] += hours
+        return per_day
 
-                    cursor.execute(query, (email, month_start))
-                    rows = cursor.fetchall()
-                    
-                    if not rows:
-                        logging.warning(f"modules/inlab - No ore data found for user {email}")
-                        return 0.0
-                    
-                    result = sum([((row[1] or datetime.now()) - row[0]).total_seconds() / 3600 for row in rows])
-                    logging.info(f"modules/inlab - Retrieved ore data for user {email}: {result}")
-                    return result
-            except Exception as e:
-                logging.error(f"modules/inlab - Error fetching ore data for user {email}: {e}")
-                raise
+    def oreLabMonth(self, email: str) -> dict[int, float]:
+        """ Hours per day of the month (1..31) this month. """
 
-    def oreLabWeek(self, email: str) -> dict:
-        """Call the ore lab week endpoint for a given email.
+        per_day = dict.fromkeys(range(1, 32), 0.0)
+        for entrata, hours in self._sessions(email, date.today().replace(day=1)):
+            per_day[entrata.day] += hours
+        return per_day
 
-        Returns a dict with hours summed per weekday (Monday..Sunday).
-        """
+    def oreLabYear(self, email: str) -> dict[str, float]:
+        """ Hours per month (January..December) this year. """
 
-        with self.get_connection() as conn:
-            try:
-                with conn.cursor() as cursor:
+        per_month = dict.fromkeys(MONTHS, 0.0)
+        for entrata, hours in self._sessions(email, date.today().replace(month=1, day=1)):
+            per_month[MONTHS[entrata.month - 1]] += hours
+        return per_month
 
-                    now = datetime.now()
-                    week_start = (now - timedelta(days=now.weekday())).strftime("%Y-%m-%d")
+    def oreLabSeason(self, email: str) -> dict[str, float]:
+        """ Hours per season (see SEASONS); sessions outside known seasons are ignored. """
 
-                    query = """
-                        SELECT "entrata", "uscita" FROM "presenzalab"
-                        WHERE "email" = %s AND "entrata" >= %s AND "isvalid" = TRUE
-                        ORDER BY "entrata" DESC
-                    """
-
-                    cursor.execute(query, (email, week_start))
-                    rows = cursor.fetchall()
-                    
-                    if not rows:
-                        logging.warning(f"modules/inlab - No ore data found for user {email} this week")
-                        return {}
-
-                    # Initialize weekdays Monday(0) .. Sunday(6)
-                    weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-                    per_day = {d: 0.0 for d in weekdays}
-
-                    for entrata, uscita in rows:
-                        end = uscita or datetime.now()
-                        hours = (end - entrata).total_seconds() / 3600
-                        day = entrata.weekday()
-                        per_day[weekdays[day]] += hours
-
-                    logging.info(f"modules/inlab - Retrieved ore per-day data for user {email} this week: {per_day}")
-                    return per_day
-            except Exception as e:
-                logging.error(f"modules/inlab - Error fetching ore data for user {email} this week: {e}")
-                raise
-
-    def oreLabMonth(self, email: str) -> dict:
-        """Call the ore lab month endpoint for a given email.
-
-        Returns a dict with hours summed per day of the month (1..31).
-        """
-        
-        with self.get_connection() as conn:
-            try:
-                with conn.cursor() as cursor:
-
-                    now = datetime.now()
-                    month_start = now.replace(day=1).strftime("%Y-%m-%d")
-
-                    query = """
-                        SELECT "entrata", "uscita" FROM "presenzalab"
-                        WHERE "email" = %s AND "entrata" >= %s AND "isvalid" = TRUE
-                        ORDER BY "entrata" DESC
-                    """
-
-                    cursor.execute(query, (email, month_start))
-                    rows = cursor.fetchall()
-                    
-                    if not rows:
-                        logging.warning(f"modules/inlab - No ore data found for user {email} this month")
-                        return {}
-
-                    # Initialize days of the month (1..31)
-                    per_day = {d: 0.0 for d in range(1, 32)}
-
-                    for entrata, uscita in rows:
-                        end = uscita or datetime.now()
-                        hours = (end - entrata).total_seconds() / 3600
-                        day = entrata.day
-                        per_day[day] += hours
-
-                    logging.info(f"modules/inlab - Retrieved ore per-day data for user {email} this month: {per_day}")
-                    return per_day
-            except Exception as e:
-                logging.error(f"modules/inlab - Error fetching ore data for user {email} this month: {e}")
-                raise
-
-    def oreLabYear(self, email: str) -> dict:
-        """ Call the ore lab year endpoint for a given email. 
-        
-        Returns a dict with hours summed per month (January..December).
-        """
-
-        with self.get_connection() as conn:
-            try:
-                with conn.cursor() as cursor:
-
-                    now = datetime.now()
-                    year_start = f"{now.year}-01-01"
-
-                    query = """
-                        SELECT "entrata", "uscita" FROM "presenzalab"
-                        WHERE "email" = %s AND "entrata" >= %s AND "isvalid" = TRUE
-                        ORDER BY "entrata" DESC
-                    """
-
-                    cursor.execute(query, (email, year_start))
-                    rows = cursor.fetchall()
-                    
-                    if not rows:
-                        logging.warning(f"modules/inlab - No ore data found for user {email} this year")
-                        return {}
-
-                    # Initialize months January(1) .. December(12)
-                    months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
-                    per_month = {m: 0.0 for m in months}
-
-                    for entrata, uscita in rows:
-                        end = uscita or datetime.now()
-                        hours = (end - entrata).total_seconds() / 3600
-                        month = entrata.month
-                        per_month[months[month - 1]] += hours
-
-                    logging.info(f"modules/inlab - Retrieved ore per-month data for user {email} this year: {per_month}")
-                    return per_month
-            except Exception as e:
-                logging.error(f"modules/inlab - Error fetching ore data for user {email} this year: {e}")
-                raise
-
-    def oreLabSeason(self, email: str) -> dict:
-        """ Call the ore lab season endpoint for a given email. 
-        
-        Returns a dict with hours summed per season (starting from september).
-        """
-
-        with self.get_connection() as conn:
-            try:
-                with conn.cursor() as cursor:
-
-                    query = """
-                        SELECT "entrata", "uscita" FROM "presenzalab"
-                        WHERE "email" = %s AND "isvalid" = TRUE
-                        ORDER BY "entrata" DESC
-                    """
-
-                    cursor.execute(query, (email,))
-                    rows = cursor.fetchall()
-                    
-                    if not rows:
-                        logging.warning(f"modules/inlab - No ore data found for user {email} this season")
-                        return {}
-
-                    seasons = ['Fenice EVO | 2022-2023', 'Hydra | 2023-2024', 'Kraken | 2024-2025', 'Kraken | 2025-2026', 'Kraken EVO | 2026-2027']
-
-                    per_season = {s: 0.0 for s in seasons}
-                    for entrata, uscita in rows:
-                        end = uscita or datetime.now()
-                        hours = (end - entrata).total_seconds() / 3600
-                        year = entrata.year
-                        month = entrata.month
-
-                        if month >= 9:
-                            season_key = f"{year}-{year + 1}"
-                        else:
-                            season_key = f"{year - 1}-{year}"
-
-                        if season_key == "2022-2023":
-                            per_season['Fenice EVO | 2022-2023'] += hours
-                        elif season_key == "2023-2024":
-                            per_season['Hydra | 2023-2024'] += hours
-                        elif season_key == "2024-2025":
-                            per_season['Kraken | 2024-2025'] += hours
-                        elif season_key == "2025-2026":
-                            per_season['Kraken | 2025-2026'] += hours
-                        elif season_key == "2026-2027":
-                            per_season['Kraken EVO | 2026-2027'] += hours
-
-                    logging.info(f"modules/inlab - Retrieved ore per-season data for user {email} this season: {per_season}")
-                    return per_season
-            except Exception as e:
-                logging.error(f"modules/inlab - Error fetching ore data for user {email} this season: {e}")
-                raise
+        per_season = dict.fromkeys(SEASONS.values(), 0.0)
+        for entrata, hours in self._sessions(email):
+            start_year = entrata.year if entrata.month >= 9 else entrata.year - 1
+            if start_year in SEASONS:
+                per_season[SEASONS[start_year]] += hours
+        return per_season
 
     def oreLabTotal(self, email: str) -> float:
-        """ Call the ore lab total endpoint for a given email. 
-        
-        Returns the total hours spent in the lab for the user.
-        """
+        """ Total hours ever spent in the lab. """
 
-        with self.get_connection() as conn:
-            try:
-                with conn.cursor() as cursor:
+        return sum(hours for _, hours in self._sessions(email))
 
-                    query = """
-                        SELECT COALESCE(
-                            SUM(COALESCE("uscita", %s) - "entrata"),
-                            INTERVAL '0'
-                        )
-                        FROM "presenzalab"
-                        WHERE "email" = %s AND "isvalid" = TRUE
-                    """
+    def inlab(self) -> list[str]:
+        """ Return the emails of people currently in the lab. """
 
-                    now = datetime.now()
-                    cursor.execute(query, (now, email))
-                    result = cursor.fetchone()[0]
+        with get_connection("DB_API") as conn:
+            with conn.cursor() as cursor:
+                cursor.execute('SELECT "email" FROM "presenzalab" WHERE "uscita" IS NULL ORDER BY "email"')
+                rows = cursor.fetchall()
 
-                    if not result:
-                        logging.warning(f"modules/inlab - No ore data found for user {email}")
-                        return 0.0
+        logging.info(f"modules/inlab - Retrieved {len(rows)} active lab members")
+        return [row[0].lower().strip() for row in rows]
 
-                    total_hours = result.total_seconds() / 3600
-                    logging.info(f"modules/inlab - Retrieved total ore data for user {email}: {total_hours}")
-                    return total_hours
-            except Exception as e:
-                logging.error(f"modules/inlab - Error fetching ore data for user {email}: {e}")
-                raise
+async def usernames_in_lab(bot_data: dict) -> tuple[int, list[str]]:
+    """ Return (people in the lab, Telegram usernames of those who have one). """
 
-    def inlab(self) -> dict:
-        """ Call the inlab endpoint. """
-
-        with self.get_connection() as conn:
-            try:
-                with conn.cursor() as cursor:
-
-                    query = f"""
-                        SELECT "email" FROM "presenzalab"
-                        WHERE "uscita" IS NULL
-                        ORDER BY "email"
-                    """
-
-                    cursor.execute(query)
-                    rows = cursor.fetchall()
-                    
-                    if not rows:
-                        logging.warning(f"modules/inlab - No active lab members found")
-                        return []
-                    
-                    result = [f"{row[0].lower().strip()}" for row in rows]
-                    logging.info(f"modules/inlab - Retrieved {len(result)} active lab members")
-                    return result
-            except Exception as e:
-                logging.error(f"modules/inlab - Error fetching active lab members: {e}")
-                raise
+    emails = bot_data["inlabClient"].inlab()
+    usernames = [await bot_data["database"].username_from_email(email) for email in emails]
+    return len(emails), [username for username in usernames if username]

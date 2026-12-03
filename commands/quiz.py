@@ -1,51 +1,30 @@
 import logging
+from html import escape
+from modules.auth import command
 from modules.quiz import get_quiz
-from telegram import Update
-from telegram.ext import ContextTypes
 
-async def quiz(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+@command("Quiz")
+async def quiz(update, context, username) -> None:
     """Fetches and displays details for a specific quiz."""
 
-    # Check if the command is used in a message context
-    if update.edited_message or update.message_reaction:
-        return
-    
-    # Ensure the user has a Telegram username
-    username = update.effective_user.username
-    if not username:
-        logging.warning("commands/quiz - User without username attempted to use /quiz command")
-        await update.message.reply_html("You need a Telegram username to use this command.")
-        return
-    
-    # Whitelist check
-    if context.bot_data['config']['Features']['Whitelist'] and not context.bot_data['whitelist'].is_user_whitelisted(username, context.bot_data['config']['Whitelist']['Quiz']):
-        logging.warning(f"commands/quiz - Unauthorized /quiz attempt by @{username}")
-        return
-    
-    # Remove bot mention if present and trim whitespace
-    text = update.message.text
-    text = text.replace("@eagletrtbot", "").strip()
-
-    # Extract quiz ID from the command text
-    id = text.split(' ', 1)[1] if ' ' in text else None
-    if not id:
+    if not context.args:
         logging.info(f"commands/quiz - No quiz ID provided by @{username}")
         await update.message.reply_html("Please specify a quiz ID. Usage: /quiz &lt;id&gt;")
         return
-    
+    id = context.args[0]
+
     # Fetch the quiz from the database and reply with its details
     quiz_entity = get_quiz(id)
     if not quiz_entity:
         logging.info(f"commands/quiz - Quiz with ID {id} not found for user @{username}")
-        await update.message.reply_html(f"Quiz with ID {id} not found.")
+        await update.message.reply_html(f"Quiz with ID {escape(id)} not found.")
         return
-    
+
     logging.info(f"commands/quiz - User @{username} requested correctly details for quiz ID {quiz_entity['quiz_id']}")
     await update.message.reply_html(
         f"<b>Quiz ID {quiz_entity['quiz_id']}</b>\n"
         f"Year: {quiz_entity['year']}\n"
-        f"Class: {quiz_entity['class_']}\n"
+        f"Class: {escape(str(quiz_entity['class_']))}\n"
         f"Date: {quiz_entity['date']}\n"
-        f"Information: {quiz_entity['information']}\n"
+        f"Information: {escape(str(quiz_entity['information']))}\n"
     )
-    return

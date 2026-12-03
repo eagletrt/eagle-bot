@@ -2,15 +2,19 @@ import os
 import logging
 import sys
 import tomllib
+import httpx
 from dataclasses import dataclass
 from typing import Callable
+from modules import odg as odg_store, postgres, shop as shop_store
 from modules.database import DatabaseClient
 from modules.inlab import InLabClient
 from modules.logger import configure_bootstrap_logging, configure_logging, configure_logger_reporting
 from modules.shlink import ShlinkAPI
 from modules.whitelist import Whitelist
 from telegram import Update, BotCommand
+from telegram.error import BadRequest, NetworkError
 from telegram.ext import Application, CommandHandler, MessageHandler, PollAnswerHandler, filters
+from telegram.request import HTTPXRequest
 from modules.scheduler import setup_scheduler
 
 # Import command handlers
@@ -20,6 +24,7 @@ from commands.odgdocs import odgdocs
 from commands.shop import shop
 from commands.inlab import inlab
 from commands.ore import ore
+from commands.entra import entra
 from commands.tags import tags
 from commands.mentions import mention_handler
 from commands.qr import qr
@@ -74,6 +79,13 @@ COMMAND_SPECS = [
         ore,
         lambda config: config["Features"]["InLabIntegration"] and config["Features"]["DatabaseIntegration"],
     ),
+    CommandSpec(
+        "entra",
+        "Check whether you're in the lab",
+        entra,
+        lambda config: config["Features"]["InLabIntegration"] and config["Features"]["DatabaseIntegration"],
+        publish=False
+    ),
     CommandSpec("qr", "Generate a shlink QR code", qr, lambda config: config["Features"]["QRcodeGenerator"]),
     CommandSpec("question", "Get a random question", question, lambda config: config["Features"]["FSQuiz"]),
     CommandSpec("quiz", "Fetch details for a quiz", quiz, lambda config: config["Features"]["FSQuiz"], publish=False),
@@ -85,11 +97,37 @@ COMMAND_SPECS = [
         "restart",
         "Restart the bot (requires admin privileges)",
         restart,
-        lambda config: config["Features"]["Whitelist"] and config["Features"]["DatabaseIntegration"] and config["Features"]["MentionHandler"],
+        lambda config: config["Features"]["Whitelist"],
         publish=False
     ),
     CommandSpec("tt", "Summon TermoTomas", tt, lambda config: config["Features"]["Memes"], publish=False),
 ]
+
+
+class RetryingHTTPXRequest(HTTPXRequest):
+    """Retries a Telegram request once when the connection could not be opened."""
+
+    async def do_request(self, *args, **kwargs):
+        try:
+            return await super().do_request(*args, **kwargs)
+        except NetworkError as error:
+            # Only connect failures: nothing reached Telegram, so a retry cannot send a message twice.
+            if not isinstance(error.__cause__, (httpx.ConnectError, httpx.ConnectTimeout)):
+                raise
+            logging.warning("main/request - Connecting to Telegram failed (%s), retrying once.", type(error.__cause__).__name__)
+            return await super().do_request(*args, **kwargs)
+
+
+async def error_handler(update: object, context) -> None:
+    """Log handler exceptions; network hiccups with Telegram are warnings, not errors."""
+
+    error = context.error
+    # BadRequest subclasses NetworkError in PTB but is a real error (bad payload, unreachable media URL...).
+    if isinstance(error, NetworkError) and not isinstance(error, BadRequest):  # includes TimedOut
+        cause = type(error.__cause__).__name__ if error.__cause__ else type(error).__name__
+        logging.warning("main/error - Telegram request failed (%s): %s", cause, error)
+        return
+    logging.error("main/error - Unhandled exception while processing an update", exc_info=error)
 
 
 def load_config(config_path: str) -> dict:
@@ -108,6 +146,11 @@ def load_config(config_path: str) -> dict:
 
 def validate_environment(config: dict) -> None:
     """Validate environment variables required by the enabled features."""
+
+    # Fail closed: with the whitelist on but no database to load it from, refuse to start.
+    if config["Features"]["Whitelist"] and not config["Features"]["DatabaseIntegration"]:
+        logging.error("main/main - Features.Whitelist requires Features.DatabaseIntegration.")
+        sys.exit(1)
 
     if not os.getenv("TELEGRAM_BOT_TOKEN"):
         logging.error("main/main - TELEGRAM_BOT_TOKEN environment variable is required but not set.")
@@ -151,13 +194,21 @@ def register_feature_handlers(application: Application, config: dict) -> None:
 def initialize_runtime_services(application: Application, config: dict) -> None:
     """Initialize clients and caches that handlers depend on."""
 
+    postgres.configure(config.get("Database", {}))
+
+    if config["Features"]["ODGCommand"]:
+        odg_store.create_tables()
+
+    if config["Features"]["ShopCommand"]:
+        shop_store.create_tables()
+
     if config["Features"]["DatabaseIntegration"]:
         database = DatabaseClient(application)
         application.bot_data["database"] = database
         logging.info("main/main - Database integration enabled.")
 
     if config["Features"]["InLabIntegration"] and config["Features"]["DatabaseIntegration"]:
-        inlab_client = InLabClient(application)
+        inlab_client = InLabClient()
         application.bot_data["inlabClient"] = inlab_client
         logging.info("main/main - InLab integration enabled.")
 
@@ -174,30 +225,43 @@ def initialize_runtime_services(application: Application, config: dict) -> None:
         configure_logger_reporting(config, application)
         logging.info("main/main - Logger reporting feature enabled.")
 
-configure_bootstrap_logging()
+async def post_init(application: Application) -> None:
+    """Load caches, start schedulers and publish the bot commands once the event loop is running."""
 
-async def ps(application: Application) -> None:
-    """Post-initialization hook to set bot commands and start scheduler if enabled."""
+    config = application.bot_data["config"]
 
-    if application.bot_data["config"]['Features']['DatabaseIntegration']:
-        # Initialize tag cache
+    if config['Features']['DatabaseIntegration']:
         application.bot_data["tag_cache"] = await application.bot_data['database'].load_tag_cache()
         logging.info("main/main - Tag cache initialized.")
 
-    if application.bot_data["config"]['Features']['FSQuizScheduledSends']:
-        setup_scheduler(application)
-        logging.info("main/main - Scheduled quiz sends enabled.")
-
-    if application.bot_data["config"]['Features']['Whitelist'] and application.bot_data["config"]['Features']['DatabaseIntegration'] and application.bot_data["config"]['Features']['MentionHandler']:
-        application.bot_data["whitelist"] = Whitelist(application)
+    if config['Features']['Whitelist']:
+        whitelist = Whitelist(application)
+        await whitelist.refresh()
+        application.bot_data["whitelist"] = whitelist
         logging.info("main/main - Whitelist feature enabled.")
 
-    commands = [BotCommand(spec.name, spec.description) for spec in enabled_command_specs(application.bot_data["config"]) if spec.publish]
+    if config['Features']['FSQuizScheduledSends']:
+        application.bot_data["quiz_scheduler"] = setup_scheduler(application)
+        logging.info("main/main - Scheduled quiz sends enabled.")
+
+    commands = [BotCommand(spec.name, spec.description) for spec in enabled_command_specs(config) if spec.publish]
     await application.bot.set_my_commands(commands)
     logging.info("main/main - Bot commands published.")
 
+async def post_shutdown(application: Application) -> None:
+    """Stop background schedulers and close database connections after polling has stopped."""
+
+    for scheduler in (application.bot_data.get("quiz_scheduler"), getattr(application.bot_data.get("whitelist"), "scheduler", None)):
+        if scheduler and scheduler.running:
+            scheduler.shutdown(wait=False)
+
+    postgres.close_all()
+    logging.info("main/main - Schedulers stopped and database connections closed.")
+
 def main() -> None:
     """Main function to set up and run the bot."""
+
+    configure_bootstrap_logging()
 
     config_path = os.getenv("CONFIG_PATH")
     if not config_path:
@@ -212,11 +276,12 @@ def main() -> None:
     application = (
         Application.builder()
         .token(os.getenv("TELEGRAM_BOT_TOKEN"))
-        .post_init(ps)
-        .read_timeout(30)
-        .write_timeout(30)
-        .get_updates_read_timeout(30)
-        .get_updates_write_timeout(30)
+        .post_init(post_init)
+        .post_shutdown(post_shutdown)
+        # Connect covers DNS + TCP + TLS: 5s (the default) is too tight for a flaky resolver.
+        .request(RetryingHTTPXRequest(connect_timeout=15, read_timeout=30, write_timeout=30))
+        # Polling already retries on its own; one connection is the library default for getUpdates.
+        .get_updates_request(HTTPXRequest(connection_pool_size=1, connect_timeout=15, read_timeout=30, write_timeout=30))
         .build()
     )
 
@@ -227,6 +292,7 @@ def main() -> None:
 
     initialize_runtime_services(application, config)
     register_feature_handlers(application, config)
+    application.add_error_handler(error_handler)
 
     # Start polling
     application.run_polling(allowed_updates=Update.ALL_TYPES)
