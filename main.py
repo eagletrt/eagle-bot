@@ -2,6 +2,7 @@ import os
 import logging
 import sys
 import tomllib
+import httpx
 from dataclasses import dataclass
 from typing import Callable
 from modules import odg as odg_store, postgres, shop as shop_store
@@ -11,7 +12,9 @@ from modules.logger import configure_bootstrap_logging, configure_logging, confi
 from modules.shlink import ShlinkAPI
 from modules.whitelist import Whitelist
 from telegram import Update, BotCommand
+from telegram.error import NetworkError
 from telegram.ext import Application, CommandHandler, MessageHandler, PollAnswerHandler, filters
+from telegram.request import HTTPXRequest
 from modules.scheduler import setup_scheduler
 
 # Import command handlers
@@ -91,6 +94,31 @@ COMMAND_SPECS = [
     ),
     CommandSpec("tt", "Summon TermoTomas", tt, lambda config: config["Features"]["Memes"], publish=False),
 ]
+
+
+class RetryingHTTPXRequest(HTTPXRequest):
+    """Retries a Telegram request once when the connection could not be opened."""
+
+    async def do_request(self, *args, **kwargs):
+        try:
+            return await super().do_request(*args, **kwargs)
+        except NetworkError as error:
+            # Only connect failures: nothing reached Telegram, so a retry cannot send a message twice.
+            if not isinstance(error.__cause__, (httpx.ConnectError, httpx.ConnectTimeout)):
+                raise
+            logging.warning("main/request - Connecting to Telegram failed (%s), retrying once.", type(error.__cause__).__name__)
+            return await super().do_request(*args, **kwargs)
+
+
+async def error_handler(update: object, context) -> None:
+    """Log handler exceptions; network hiccups with Telegram are warnings, not errors."""
+
+    error = context.error
+    if isinstance(error, NetworkError):  # includes TimedOut
+        cause = type(error.__cause__).__name__ if error.__cause__ else type(error).__name__
+        logging.warning("main/error - Telegram request failed (%s): %s", cause, error)
+        return
+    logging.error("main/error - Unhandled exception while processing an update", exc_info=error)
 
 
 def load_config(config_path: str) -> dict:
@@ -241,10 +269,10 @@ def main() -> None:
         .token(os.getenv("TELEGRAM_BOT_TOKEN"))
         .post_init(post_init)
         .post_shutdown(post_shutdown)
-        .read_timeout(30)
-        .write_timeout(30)
-        .get_updates_read_timeout(30)
-        .get_updates_write_timeout(30)
+        # Connect covers DNS + TCP + TLS: 5s (the default) is too tight for a flaky resolver.
+        .request(RetryingHTTPXRequest(connect_timeout=15, read_timeout=30, write_timeout=30))
+        # Polling already retries on its own; one connection is the library default for getUpdates.
+        .get_updates_request(HTTPXRequest(connection_pool_size=1, connect_timeout=15, read_timeout=30, write_timeout=30))
         .build()
     )
 
@@ -255,6 +283,7 @@ def main() -> None:
 
     initialize_runtime_services(application, config)
     register_feature_handlers(application, config)
+    application.add_error_handler(error_handler)
 
     # Start polling
     application.run_polling(allowed_updates=Update.ALL_TYPES)
