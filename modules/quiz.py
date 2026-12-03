@@ -1,40 +1,14 @@
-import tomllib
 import logging
-import os
-import psycopg2
-from psycopg2 import pool
+import re
+from telegram import InputMediaPhoto
 from psycopg2.extras import RealDictCursor
-from contextlib import contextmanager
+from modules.postgres import get_connection as _get_connection
 
-# Load configuration from config.ini
-with open(os.getenv("CONFIG_PATH"), "rb") as f:
-    try:
-        config = tomllib.load(f)
-    except tomllib.TOMLDecodeError as e:
-        logging.error(f"modules/quiz - Error parsing data/config.ini: {e}")
-        exit(1)
-
-# Create a connection pool connected to the quiz PostgreSQL database.
-connection_pool = pool.SimpleConnectionPool(
-    1, 20,
-    user=config['Database']['DB_USER'],
-    password=os.getenv("DB_PASSWORD"),
-    host=config['Database']['DB_HOST'],
-    port=config['Database']['DB_PORT'],
-    database=config['Database']['DB_QUIZ']
-)
+def get_connection():
+    return _get_connection("DB_QUIZ")
 
 # Question types the bot can turn into a Telegram poll.
 POLL_QUESTION_TYPES = ('single-choice', 'multi-choice')
-
-@contextmanager
-def get_connection():
-    """Context manager to get and return connections from the pool."""
-    conn = connection_pool.getconn()
-    try:
-        yield conn
-    finally:
-        connection_pool.putconn(conn)
 
 def get_quiz(quiz_id):
     """Returns a dict with keys: quiz_id, year, class_, date, status, information, or None."""
@@ -122,6 +96,22 @@ def get_random_question(area_code=None):
                     LIMIT 1
                 """, (list(POLL_QUESTION_TYPES),))
             return cur.fetchone()
+
+def parse_question_id(value):
+    """Parses '<question_id>-<quiz_id>' into a (question_id, quiz_id) tuple, or None if malformed."""
+    match = re.fullmatch(r"(\d+)-(\d+)", value or "")
+    return (int(match[1]), int(match[2])) if match else None
+
+def get_random_valid_question(area_code=None, attempts=20):
+    """
+    Returns a random question that passes is_question_valid, or None.
+    The attempt bound keeps an area without valid questions from looping forever.
+    """
+    for _ in range(attempts):
+        question = get_random_question(area_code)
+        if question is None or is_question_valid(question['id']):
+            return question
+    return None
 
 def is_question_valid(question_id):
     """
@@ -211,3 +201,41 @@ def log_poll_answer(poll_id, username, option_index):
                 VALUES (%s, %s, %s)
             """, (str(poll_id), username, option_index))
         conn.commit()
+
+async def send_question(bot, chat_id, thread_id, question, poll_title, is_anonymous):
+    """
+    Sends the question text (with its images) followed by a quiz poll, and records the poll.
+    Returns False without sending anything if the question has no correct answer.
+    """
+    answers = get_question_answers(question['id'])
+    images = get_question_images(question['id'])
+    correct_indices = [i for i, a in enumerate(answers) if a['is_correct']]
+
+    if not correct_indices:
+        logging.warning(f"modules/quiz - Question {question['id']}-{question['quiz_id']} has no answers or correct answer defined.")
+        return False
+
+    target = {"chat_id": chat_id, "message_thread_id": thread_id}
+
+    if len(images) == 1:
+        await bot.send_photo(photo=images[0]['data'], filename=images[0]['filename'], caption=question['text'], **target)
+    else:
+        if images:
+            await bot.send_media_group(
+                media=[InputMediaPhoto(media=img['data'], filename=img['filename']) for img in images],
+                **target,
+            )
+        await bot.send_message(text=question['text'], **target)
+
+    message = await bot.send_poll(
+        question=poll_title,
+        options=[a['answer_text'] for a in answers],
+        type="quiz",
+        correct_option_id=correct_indices[0],
+        is_anonymous=is_anonymous,
+        **target,
+    )
+
+    # Store the mapping between the poll ID and the question in the database
+    create_poll(message.poll.id, question['id'], question['quiz_id'], correct_indices[0])
+    return True
