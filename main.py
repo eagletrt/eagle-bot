@@ -12,7 +12,7 @@ from modules.logger import configure_bootstrap_logging, configure_logging, confi
 from modules.shlink import ShlinkAPI
 from modules.whitelist import Whitelist
 from telegram import Update, BotCommand
-from telegram.error import NetworkError
+from telegram.error import BadRequest, NetworkError
 from telegram.ext import Application, CommandHandler, MessageHandler, PollAnswerHandler, filters
 from telegram.request import HTTPXRequest
 from modules.scheduler import setup_scheduler
@@ -24,6 +24,7 @@ from commands.odgdocs import odgdocs
 from commands.shop import shop
 from commands.inlab import inlab
 from commands.ore import ore
+from commands.entra import entra
 from commands.tags import tags
 from commands.mentions import mention_handler
 from commands.qr import qr
@@ -78,6 +79,13 @@ COMMAND_SPECS = [
         ore,
         lambda config: config["Features"]["InLabIntegration"] and config["Features"]["DatabaseIntegration"],
     ),
+    CommandSpec(
+        "entra",
+        "Check whether you're in the lab",
+        entra,
+        lambda config: config["Features"]["InLabIntegration"] and config["Features"]["DatabaseIntegration"],
+        publish=False
+    ),
     CommandSpec("qr", "Generate a shlink QR code", qr, lambda config: config["Features"]["QRcodeGenerator"]),
     CommandSpec("question", "Get a random question", question, lambda config: config["Features"]["FSQuiz"]),
     CommandSpec("quiz", "Fetch details for a quiz", quiz, lambda config: config["Features"]["FSQuiz"], publish=False),
@@ -114,7 +122,8 @@ async def error_handler(update: object, context) -> None:
     """Log handler exceptions; network hiccups with Telegram are warnings, not errors."""
 
     error = context.error
-    if isinstance(error, NetworkError):  # includes TimedOut
+    # BadRequest subclasses NetworkError in PTB but is a real error (bad payload, unreachable media URL...).
+    if isinstance(error, NetworkError) and not isinstance(error, BadRequest):  # includes TimedOut
         cause = type(error.__cause__).__name__ if error.__cause__ else type(error).__name__
         logging.warning("main/error - Telegram request failed (%s): %s", cause, error)
         return

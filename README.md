@@ -174,6 +174,7 @@ This file is divided into sections:
 | `/tags`     | Shows available tags (areas, projects, etc.).           | `/tags`                                                                                |
 | `/inlab`    | Shows who is currently in the lab.                      | `/inlab`                                                                               |
 | `/ore`      | Shows the invoking user's hours. Supports week/month/year/season/total. | `/ore`, `/ore week`, `/ore month`, `/ore year`, `/ore season`, `/ore total`            |
+| `/entra`    | Replies with a GIF telling you whether you are in the lab. | `/entra`                                                                               |
 | `/quiz`     | Starts or manages a quiz.                               | `/quiz <id>`                                                                           |
 | `/quizzes`  | Lists all available quizzes.                            | `/quizzes`                                                                             |
 | `/question` | Sends a random question, optionally by ID or area.      | `/question`, `/question <question_id>-<quiz_id>`, `/question <area>`                   |
