@@ -204,12 +204,22 @@ async def post_init(application: Application) -> None:
         logging.info("main/main - Whitelist feature enabled.")
 
     if config['Features']['FSQuizScheduledSends']:
-        setup_scheduler(application)
+        application.bot_data["quiz_scheduler"] = setup_scheduler(application)
         logging.info("main/main - Scheduled quiz sends enabled.")
 
     commands = [BotCommand(spec.name, spec.description) for spec in enabled_command_specs(config) if spec.publish]
     await application.bot.set_my_commands(commands)
     logging.info("main/main - Bot commands published.")
+
+async def post_shutdown(application: Application) -> None:
+    """Stop background schedulers and close database connections after polling has stopped."""
+
+    for scheduler in (application.bot_data.get("quiz_scheduler"), getattr(application.bot_data.get("whitelist"), "scheduler", None)):
+        if scheduler and scheduler.running:
+            scheduler.shutdown(wait=False)
+
+    postgres.close_all()
+    logging.info("main/main - Schedulers stopped and database connections closed.")
 
 def main() -> None:
     """Main function to set up and run the bot."""
@@ -230,6 +240,7 @@ def main() -> None:
         Application.builder()
         .token(os.getenv("TELEGRAM_BOT_TOKEN"))
         .post_init(post_init)
+        .post_shutdown(post_shutdown)
         .read_timeout(30)
         .write_timeout(30)
         .get_updates_read_timeout(30)

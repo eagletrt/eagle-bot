@@ -11,6 +11,13 @@ def configure(dbconf: dict) -> None:
 
     _dbconf.update(dbconf)
 
+def close_all() -> None:
+    """Close every pooled connection; called on shutdown."""
+
+    for pool in _pools.values():
+        pool.closeall()
+    _pools.clear()
+
 @contextmanager
 def get_connection(db_key: str):
     """Yield a pooled connection to the database named by the config key db_key (e.g. 'DB_QUIZ').

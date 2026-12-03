@@ -13,9 +13,9 @@ class Whitelist:
         self.database = application.bot_data['database']
 
         cron = application.bot_data['config']['Whitelist']['cron']
-        scheduler = AsyncIOScheduler()
-        scheduler.add_job(self.refresh, CronTrigger.from_crontab(cron), misfire_grace_time=None)
-        scheduler.start()
+        self.scheduler = AsyncIOScheduler()
+        self.scheduler.add_job(self.refresh, CronTrigger.from_crontab(cron), misfire_grace_time=None)
+        self.scheduler.start()
 
         logging.info("modules/whitelist - Whitelist initialized and refresh scheduled with cron: " + cron)
 

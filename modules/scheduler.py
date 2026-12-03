@@ -26,6 +26,7 @@ def setup_scheduler(application):
 
     scheduler.start()
     logging.info("modules/scheduler - Scheduler started.")
+    return scheduler
 
 def gen_scheduler(scheduler, application, division, division_config, config) -> None:
     """Generates scheduled jobs for a specific division based on configuration."""

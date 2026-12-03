@@ -1,5 +1,4 @@
 import logging
-import os
 from modules.auth import command
 
 @command("Restart")
@@ -9,4 +8,5 @@ async def restart(update, context, username) -> None:
     logging.info(f"commands/restart - Restart initiated by @{username}")
     await update.message.reply_html("Restarting bot...")
 
-    os._exit(0)
+    # Graceful stop: finish pending updates, mark them read on Telegram, then run post_shutdown.
+    context.application.stop_running()
