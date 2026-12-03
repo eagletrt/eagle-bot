@@ -1,41 +1,19 @@
-import psycopg2
-from psycopg2.pool import SimpleConnectionPool
-from contextlib import contextmanager
 import logging
-import os
+from modules.postgres import get_connection
 
 class DatabaseClient:
-    """ Client for querying PostgreSQL database. """
+    """ Client for querying the team (HR) PostgreSQL database. """
 
     def __init__(self, application):
-        """ Initialize PostgreSQL client with connection pool. """
+        """ Read the database config; connections come from the shared pool in modules/postgres. """
 
         self.dbconf = application.bot_data['config']['Database']
-
-        self.pool = SimpleConnectionPool(
-            1, 20,
-            host=self.dbconf['DB_HOST'],
-            port=self.dbconf['DB_PORT'],
-            database=self.dbconf['DB_TEAM'],
-            user=self.dbconf['DB_USER'],
-            password=os.getenv("DB_PASSWORD")
-        )
-
         logging.info("modules/database - Database client initialized")
-
-    @contextmanager
-    def get_connection(self):
-        """ Context manager to get and return connections from the pool. """
-        conn = self.pool.getconn()
-        try:
-            yield conn
-        finally:
-            self.pool.putconn(conn)
 
     async def load_tag_cache(self) -> dict[str, list[str]]:
         """ Load and return the tag cache for areas, workgroups, projects, and roles in a single query. """
 
-        with self.get_connection() as conn:
+        with get_connection("DB_TEAM") as conn:
             try:
                 with conn.cursor() as cursor:
                     query = f"""
@@ -83,7 +61,7 @@ class DatabaseClient:
     async def load_all_members(self) -> dict[str, list[str]]:
         """ Load all members for all tags (Areas, Projects, Workgroups, Roles) in a single query. """
 
-        with self.get_connection() as conn:
+        with get_connection("DB_TEAM") as conn:
             try:
                 with conn.cursor() as cursor:
                     query = f"""
@@ -132,15 +110,15 @@ class DatabaseClient:
                 logging.error(f"modules/database - Error loading all members: {e}")
                 raise
 
-    async def email_from_username(self, username: str) -> str:
+    async def email_from_username(self, username: str) -> str | None:
         """ Lookup the Team Email for a given Telegram username. """
 
-        with self.get_connection() as conn:
+        with get_connection("DB_TEAM") as conn:
             try:
                 with conn.cursor() as cursor:
                     query = f"""
                         SELECT "University_Email" FROM {self.dbconf['bases']['hrBase']}."People"
-                        WHERE "Telegram_Username" ILIKE %s AND "__nc_deleted" IS NULL
+                        WHERE LOWER("Telegram_Username") = LOWER(%s) AND "__nc_deleted" IS NULL
                         LIMIT 1
                     """
                     cursor.execute(query, (f"@{username}",))
@@ -156,10 +134,10 @@ class DatabaseClient:
                 logging.error(f"modules/database - Error fetching email for username {username}: {e}")
                 raise
 
-    async def username_from_email(self, email: str) -> str:
+    async def username_from_email(self, email: str) -> str | None:
         """ Lookup the Telegram Username for a given Team Email. """
 
-        with self.get_connection() as conn:
+        with get_connection("DB_TEAM") as conn:
             try:
                 with conn.cursor() as cursor:
                     query = f"""
@@ -177,7 +155,7 @@ class DatabaseClient:
                         return None
                     
                     logging.info(f"modules/database - Retrieved username for email {email}")
-                    return result[0] if result else None
+                    return result[0]
             except Exception as e:
                 logging.error(f"modules/database - Error fetching username for email {email}: {e}")
                 raise
