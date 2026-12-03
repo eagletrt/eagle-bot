@@ -97,6 +97,21 @@ def get_random_question(area_code=None):
                 """, (list(POLL_QUESTION_TYPES),))
             return cur.fetchone()
 
+def get_quiz_label(quiz_id):
+    """Returns the quiz's event short names and year, e.g. 'FSG, FSA 2024', or '' if neither is known."""
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""
+                SELECT q.year, string_agg(e.short_name, ', ' ORDER BY e.short_name) AS events
+                FROM quiz q
+                LEFT JOIN quiz_events qe ON qe.quiz_id = q.quiz_id
+                LEFT JOIN events e ON e.event_id = qe.event_id
+                WHERE q.quiz_id = %s
+                GROUP BY q.year
+            """, (quiz_id,))
+            row = cur.fetchone()
+    return " ".join(str(v) for v in (row['events'], row['year']) if v) if row else ""
+
 def parse_question_id(value):
     """Parses '<question_id>-<quiz_id>' into a (question_id, quiz_id) tuple, or None if malformed."""
     match = re.fullmatch(r"(\d+)-(\d+)", value or "")
@@ -214,6 +229,9 @@ async def send_question(bot, chat_id, thread_id, question, poll_title, is_anonym
     if not correct_indices:
         logging.warning(f"modules/quiz - Question {question['id']}-{question['quiz_id']} has no answers or correct answer defined.")
         return False
+
+    if label := get_quiz_label(question['quiz_id']):
+        poll_title = f"{poll_title} | {label}"
 
     target = {"chat_id": chat_id, "message_thread_id": thread_id}
 
