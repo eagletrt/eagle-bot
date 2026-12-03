@@ -4,6 +4,7 @@ import sys
 import tomllib
 from dataclasses import dataclass
 from typing import Callable
+from modules import odg as odg_store, postgres, shop as shop_store
 from modules.database import DatabaseClient
 from modules.inlab import InLabClient
 from modules.logger import configure_bootstrap_logging, configure_logging, configure_logger_reporting
@@ -85,7 +86,7 @@ COMMAND_SPECS = [
         "restart",
         "Restart the bot (requires admin privileges)",
         restart,
-        lambda config: config["Features"]["Whitelist"] and config["Features"]["DatabaseIntegration"] and config["Features"]["MentionHandler"],
+        lambda config: config["Features"]["Whitelist"],
         publish=False
     ),
     CommandSpec("tt", "Summon TermoTomas", tt, lambda config: config["Features"]["Memes"], publish=False),
@@ -108,6 +109,11 @@ def load_config(config_path: str) -> dict:
 
 def validate_environment(config: dict) -> None:
     """Validate environment variables required by the enabled features."""
+
+    # Fail closed: with the whitelist on but no database to load it from, refuse to start.
+    if config["Features"]["Whitelist"] and not config["Features"]["DatabaseIntegration"]:
+        logging.error("main/main - Features.Whitelist requires Features.DatabaseIntegration.")
+        sys.exit(1)
 
     if not os.getenv("TELEGRAM_BOT_TOKEN"):
         logging.error("main/main - TELEGRAM_BOT_TOKEN environment variable is required but not set.")
@@ -151,13 +157,21 @@ def register_feature_handlers(application: Application, config: dict) -> None:
 def initialize_runtime_services(application: Application, config: dict) -> None:
     """Initialize clients and caches that handlers depend on."""
 
+    postgres.configure(config.get("Database", {}))
+
+    if config["Features"]["ODGCommand"]:
+        odg_store.create_tables()
+
+    if config["Features"]["ShopCommand"]:
+        shop_store.create_tables()
+
     if config["Features"]["DatabaseIntegration"]:
         database = DatabaseClient(application)
         application.bot_data["database"] = database
         logging.info("main/main - Database integration enabled.")
 
     if config["Features"]["InLabIntegration"] and config["Features"]["DatabaseIntegration"]:
-        inlab_client = InLabClient(application)
+        inlab_client = InLabClient()
         application.bot_data["inlabClient"] = inlab_client
         logging.info("main/main - InLab integration enabled.")
 
@@ -174,30 +188,33 @@ def initialize_runtime_services(application: Application, config: dict) -> None:
         configure_logger_reporting(config, application)
         logging.info("main/main - Logger reporting feature enabled.")
 
-configure_bootstrap_logging()
+async def post_init(application: Application) -> None:
+    """Load caches, start schedulers and publish the bot commands once the event loop is running."""
 
-async def ps(application: Application) -> None:
-    """Post-initialization hook to set bot commands and start scheduler if enabled."""
+    config = application.bot_data["config"]
 
-    if application.bot_data["config"]['Features']['DatabaseIntegration']:
-        # Initialize tag cache
+    if config['Features']['DatabaseIntegration']:
         application.bot_data["tag_cache"] = await application.bot_data['database'].load_tag_cache()
         logging.info("main/main - Tag cache initialized.")
 
-    if application.bot_data["config"]['Features']['FSQuizScheduledSends']:
+    if config['Features']['Whitelist']:
+        whitelist = Whitelist(application)
+        await whitelist.refresh()
+        application.bot_data["whitelist"] = whitelist
+        logging.info("main/main - Whitelist feature enabled.")
+
+    if config['Features']['FSQuizScheduledSends']:
         setup_scheduler(application)
         logging.info("main/main - Scheduled quiz sends enabled.")
 
-    if application.bot_data["config"]['Features']['Whitelist'] and application.bot_data["config"]['Features']['DatabaseIntegration'] and application.bot_data["config"]['Features']['MentionHandler']:
-        application.bot_data["whitelist"] = Whitelist(application)
-        logging.info("main/main - Whitelist feature enabled.")
-
-    commands = [BotCommand(spec.name, spec.description) for spec in enabled_command_specs(application.bot_data["config"]) if spec.publish]
+    commands = [BotCommand(spec.name, spec.description) for spec in enabled_command_specs(config) if spec.publish]
     await application.bot.set_my_commands(commands)
     logging.info("main/main - Bot commands published.")
 
 def main() -> None:
     """Main function to set up and run the bot."""
+
+    configure_bootstrap_logging()
 
     config_path = os.getenv("CONFIG_PATH")
     if not config_path:
@@ -212,7 +229,7 @@ def main() -> None:
     application = (
         Application.builder()
         .token(os.getenv("TELEGRAM_BOT_TOKEN"))
-        .post_init(ps)
+        .post_init(post_init)
         .read_timeout(30)
         .write_timeout(30)
         .get_updates_read_timeout(30)
