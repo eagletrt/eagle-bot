@@ -1,37 +1,9 @@
 from datetime import datetime
-import tomllib
-import logging
-import os
-import psycopg2
-from psycopg2 import pool
-from contextlib import contextmanager
+from html import escape
+from modules.postgres import get_connection as _get_connection
 
-# Load configuration from config.ini
-with open(os.getenv("CONFIG_PATH"), "rb") as f:
-    try:
-        config = tomllib.load(f)
-    except tomllib.TOMLDecodeError as e:
-        logging.error(f"modules/odg - Error parsing data/config.ini: {e}")
-        exit(1)
-
-# Create a connection pool at module level
-connection_pool = psycopg2.pool.SimpleConnectionPool(
-    1, 20,
-    user=config['Database']['DB_USER'],
-    password=os.getenv("DB_PASSWORD"),
-    host=config['Database']['DB_HOST'],
-    port=config['Database']['DB_PORT'],
-    database=config['Database']['DB_NAME']
-)
-
-@contextmanager
 def get_connection():
-    """Context manager to get and return connections from the pool."""
-    conn = connection_pool.getconn()
-    try:
-        yield conn
-    finally:
-        connection_pool.putconn(conn)
+    return _get_connection("DB_NAME")
 
 def create_tables():
     """Create odg and task tables if they don't exist."""
@@ -55,9 +27,6 @@ def create_tables():
                 );
             """)
         conn.commit()
-
-# Call create_tables() at module load
-create_tables()
 
 def get_or_create_odg(chat_id, thread_id):
     """Returns the odg row id, creating a new one if it doesn't exist."""
@@ -146,7 +115,7 @@ def format_odg(odg_id):
             if not rows:
                 return "ODG list is empty."
             
-            return "\n\n".join(f"📋 {text}\n👤 {created_by}" for text, created_by in rows)
+            return "\n\n".join(f"📋 {escape(text)}\n👤 {escape(created_by)}" for text, created_by in rows)
 
 def format_odgdocs(odg_id):
     """Returns the formatted string representation of the tasks."""
@@ -162,4 +131,4 @@ def format_odgdocs(odg_id):
             if not rows:
                 return "ODG list is empty."
             
-            return "\n".join(f"- {text} | {created_by.split(' [')[0]}" for text, created_by in rows)
+            return "\n".join(f"- {escape(text)} | {escape(created_by.split(' [')[0])}" for text, created_by in rows)
