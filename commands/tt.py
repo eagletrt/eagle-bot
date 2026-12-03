@@ -23,7 +23,7 @@ async def tt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     logging.info(f"commands/tt - User @{username} used the /tt command")
     await update.message.reply_photo(
-        photo="AgACAgQAAxkBAAFYPbFrBWnYD-vEml3blApr7rvH-ykqlAACqBJrGxoeKFBV8QiYPpH4igEAAwIAA3kAAz0E",
+        photo="AgACAgQAAxkBAAFYssVrETzmEpkckEQGMwAB1Bjfg2LJE5oAAqgSaxsaHihQVfEImD6R-IoBAAMCAAN5AAM9BA",
         caption=f"@{username} summoned TermoTomas ❤️‍🔥"
     )
     return
