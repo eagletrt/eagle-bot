@@ -45,6 +45,7 @@ Logger = true # Enable or disable the **error handler** feature, the console log
 
 [Paths]
 LogFilePath = './data/logFile.log' # Path to the log file
+TTImage = './data/tt.jpeg' # Path to the tt image
 
 # One [ScheduledQuestions.<Division>] table per group; Threads, Scheduling and area are parallel lists
 [ScheduledQuestions.Engineering]
