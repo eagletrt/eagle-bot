@@ -8,6 +8,7 @@ ReportThreadID = '5' # Telegram thread ID for reporting logs
 areas = ["CM", "HW"] # List of areas for the /question command
 SHLINK_API_URL = 'https://shlink.domain.com' # URL of the Shlink API
 NAAS_API_URL = 'https://naas.domain.com' # URL of the NAAS API
+MinReminder = '30m' # Minimum interval for /reminder, as <N>m or <N>h
 
 [Database]
 DB_USER = 'user' # Database username

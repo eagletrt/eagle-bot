@@ -5,7 +5,7 @@ import tomllib
 import httpx
 from dataclasses import dataclass
 from typing import Callable
-from modules import odg as odg_store, postgres, shop as shop_store
+from modules import odg as odg_store, postgres, reminder as reminder_store, shop as shop_store
 from modules.database import DatabaseClient
 from modules.inlab import InLabClient
 from modules.logger import configure_bootstrap_logging, configure_logging, configure_logger_reporting
@@ -39,6 +39,7 @@ from commands.no import no
 from commands.eduardo import eduardo
 from commands.restart import restart
 from commands.tt import tt
+from commands.reminder import reminder, parse_minutes
 from commands.poll_answer import poll_answer
 
 
@@ -85,6 +86,12 @@ COMMAND_SPECS = [
         entra,
         lambda config: config["Features"]["InLabIntegration"] and config["Features"]["DatabaseIntegration"],
         publish=False
+    ),
+    CommandSpec(
+        "reminder",
+        "Get reminded while you're clocked in at the lab",
+        reminder,
+        lambda config: config["Features"]["InLabIntegration"] and config["Features"]["DatabaseIntegration"],
     ),
     CommandSpec("qr", "Generate a shlink QR code", qr, lambda config: config["Features"]["QRcodeGenerator"]),
     CommandSpec("question", "Get a random question", question, lambda config: config["Features"]["FSQuiz"]),
@@ -155,6 +162,12 @@ def validate_environment(config: dict) -> None:
     if not os.getenv("TELEGRAM_BOT_TOKEN"):
         logging.error("main/main - TELEGRAM_BOT_TOKEN environment variable is required but not set.")
         sys.exit(1)
+
+    if config["Features"]["InLabIntegration"] and config["Features"]["DatabaseIntegration"]:
+        min_reminder = config["Settings"].get("MinReminder", "")
+        if not (parse_minutes(min_reminder) or 0) > 0:
+            logging.error("main/main - Settings.MinReminder must be a positive duration like '30m' or '1h', got %r.", min_reminder)
+            sys.exit(1)
 
     if config["Features"]["QRcodeGenerator"] and not os.getenv("SHLINK_API_KEY"):
         logging.error("main/main - SHLINK_API_KEY environment variable is required but not set.")
@@ -240,6 +253,10 @@ async def post_init(application: Application) -> None:
         application.bot_data["whitelist"] = whitelist
         logging.info("main/main - Whitelist feature enabled.")
 
+    if config['Features']['InLabIntegration'] and config['Features']['DatabaseIntegration']:
+        reminder_store.setup_reminders(application)
+        logging.info("main/main - Lab reminders enabled.")
+
     if config['Features']['FSQuizScheduledSends']:
         application.bot_data["quiz_scheduler"] = setup_scheduler(application)
         logging.info("main/main - Scheduled quiz sends enabled.")
@@ -251,7 +268,7 @@ async def post_init(application: Application) -> None:
 async def post_shutdown(application: Application) -> None:
     """Stop background schedulers and close database connections after polling has stopped."""
 
-    for scheduler in (application.bot_data.get("quiz_scheduler"), getattr(application.bot_data.get("whitelist"), "scheduler", None)):
+    for scheduler in (application.bot_data.get("quiz_scheduler"), application.bot_data.get("reminder_scheduler"), getattr(application.bot_data.get("whitelist"), "scheduler", None)):
         if scheduler and scheduler.running:
             scheduler.shutdown(wait=False)
 
