@@ -62,6 +62,17 @@ def remove_item(shop_id, item_idx):
                 return True
             return False
 
+def remove_item_by_name(shop_id, text):
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute('SELECT id FROM item WHERE shop = %s AND text = %s ORDER BY created_at LIMIT 1', (shop_id, text))
+            row = cur.fetchone()
+            if row:
+                cur.execute('DELETE FROM item WHERE id = %s', (row[0],))
+                conn.commit()
+                return True
+            return False
+
 def add_item(shop_id, text, created_by):
     with get_connection() as conn:
         with conn.cursor() as cur:
